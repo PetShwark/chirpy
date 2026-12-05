@@ -36,13 +36,13 @@ func main() {
 	serverMux := http.NewServeMux()
 	fileServer := http.FileServer(http.Dir("."))
 	serverMux.Handle("/app/", http.StripPrefix("/app/", apiConf.middlewareMetricsInc(fileServer)))
-	serverMux.HandleFunc("/healthz", func(w http.ResponseWriter, req *http.Request) {
+	serverMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
 		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 	})
-	serverMux.HandleFunc("/metrics", apiConf.metricsHandler)
-	serverMux.HandleFunc("/reset", apiConf.resetMetricsHandler)
+	serverMux.HandleFunc("GET /metrics", apiConf.metricsHandler)
+	serverMux.HandleFunc("POST /reset", apiConf.resetMetricsHandler)
 	server := http.Server{
 		Handler: serverMux,
 		Addr:    ":8080",
