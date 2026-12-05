@@ -18,10 +18,16 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) metricsHandler(w http.ResponseWriter, req *http.Request) {
-	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	var body []byte
-	w.Write(fmt.Appendf(body, "Hits: %v", cfg.fileserverHits.Load()))
+	bodyFormat := `<html>
+  <body>
+    <h1>Welcome, Chirpy Admin</h1>
+    <p>Chirpy has been visited %d times!</p>
+  </body>
+</html>`
+	body := fmt.Sprintf(bodyFormat, cfg.fileserverHits.Load())
+	w.Write([]byte(body))
 }
 
 func (cfg *apiConfig) resetMetricsHandler(w http.ResponseWriter, req *http.Request) {
@@ -41,8 +47,8 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 	})
-	serverMux.HandleFunc("GET /api/metrics", apiConf.metricsHandler)
-	serverMux.HandleFunc("POST /api/reset", apiConf.resetMetricsHandler)
+	serverMux.HandleFunc("GET /admin/metrics", apiConf.metricsHandler)
+	serverMux.HandleFunc("POST /admin/reset", apiConf.resetMetricsHandler)
 	server := http.Server{
 		Handler: serverMux,
 		Addr:    ":8080",
