@@ -38,27 +38,20 @@ func (cfg *apiConfig) resetMetricsHandler(w http.ResponseWriter, req *http.Reque
 	w.Write([]byte(""))
 }
 
-func respondWithError(w http.ResponseWriter, code int, msg string) {
-	// Response is always JSON
+func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) error {
+	response, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/json")
-	// Error message response structure
-	type errorVal struct {
-		Error string `json:"error"`
-	}
-	errorJson := errorVal{
-		Error: msg,
-	}
-	errBody, _ := json.Marshal(errorJson)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.WriteHeader(code)
-	w.Write(errBody)
+	w.Write(response)
+	return nil
 }
 
-func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
-	// Response is always JSON
-	w.Header().Set("Content-Type", "application/json")
-	rBody, _ := json.Marshal(payload)
-	w.WriteHeader(code)
-	w.Write(rBody)
+func respondWithError(w http.ResponseWriter, code int, msg string) error {
+	return respondWithJSON(w, code, map[string]string{"error": msg})
 }
 
 func chirpValidateHandler(w http.ResponseWriter, req *http.Request) {
@@ -83,13 +76,7 @@ func chirpValidateHandler(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// Chirp OK
-	type returnVal struct {
-		Valid bool `json:"valid"`
-	}
-	respBody := returnVal{
-		Valid: true,
-	}
-	respondWithJSON(w, 200, respBody)
+	respondWithJSON(w, 200, map[string]bool{"valid": true})
 }
 
 func main() {
