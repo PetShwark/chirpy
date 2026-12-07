@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 )
 
@@ -70,13 +71,27 @@ func chirpValidateHandler(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// Check length of chirp
-	if len(params.Body) > 140 {
+	chirpBody := params.Body
+	if len(chirpBody) > 140 {
 		respondWithError(w, 400, "Chirp is too long")
 		return
 	}
 
+	// Clean the chirp
+	var resultChirpWords []string
+	chirpWords := strings.SplitSeq(chirpBody, " ")
+	for word := range chirpWords {
+		switch strings.ToLower(word) {
+		case "kerfuffle", "sharbert", "fornax":
+			resultChirpWords = append(resultChirpWords, "****")
+		default:
+			resultChirpWords = append(resultChirpWords, word)
+		}
+	}
+	cleanChirp := strings.Join(resultChirpWords, " ")
+
 	// Chirp OK
-	respondWithJSON(w, 200, map[string]bool{"valid": true})
+	respondWithJSON(w, 200, map[string]string{"cleaned_body": cleanChirp})
 }
 
 func main() {
