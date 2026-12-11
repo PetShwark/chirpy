@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
+	"uuid"
 
 	"github.com/joho/godotenv"
 
@@ -17,7 +20,24 @@ import (
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
+	platform       string
 	dbQueries      *database.Queries
+}
+
+var apiConf apiConfig
+
+type User struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Email     string    `json:"email"`
+}
+
+func respondWithText(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.WriteHeader(code)
+	w.Write([]byte(msg))
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -28,8 +48,6 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) metricsHandler(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
 	bodyFormat := `<html>
   <body>
     <h1>Welcome, Chirpy Admin</h1>
@@ -37,14 +55,24 @@ func (cfg *apiConfig) metricsHandler(w http.ResponseWriter, req *http.Request) {
   </body>
 </html>`
 	body := fmt.Sprintf(bodyFormat, cfg.fileserverHits.Load())
-	w.Write([]byte(body))
+	respondWithText(w, http.StatusOK, body)
 }
 
 func (cfg *apiConfig) resetMetricsHandler(w http.ResponseWriter, req *http.Request) {
-	cfg.fileserverHits.Store(0)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(""))
+	ctx := req.Context()
+	if strings.ToLower(apiConf.platform) == "dev" {
+		cfg.fileserverHits.Store(0)
+		err := apiConf.dbQueries.DeleteUsers(ctx)
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		respondWithText(w, http.StatusOK, "")
+		return
+	} else {
+		respondWithText(w, http.StatusForbidden, "Forbidden")
+		return
+	}
 }
 
 func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) error {
@@ -102,9 +130,52 @@ func chirpValidateHandler(w http.ResponseWriter, req *http.Request) {
 	respondWithJSON(w, 200, map[string]string{"cleaned_body": cleanChirp})
 }
 
+func createUserHandler(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	// Request body structure, email address
+	type parameters struct {
+		Email string `json:"email"`
+	}
+
+	// Decode request body and respond with error if incorrect
+	decoder := json.NewDecoder(req.Body)
+	params := parameters{}
+	err := decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, 400, "Bad request, no email given")
+		return
+	}
+
+	// validate email structure
+	var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+	if !emailRegex.MatchString(params.Email) {
+		respondWithError(w, 400, "Bad request, email address malformed")
+		return
+	}
+
+	// Create the new user in the database
+	dbUser, err := apiConf.dbQueries.CreateUser(ctx, params.Email)
+	if err != nil {
+		respondWithError(w, 500, "Server Error, unable to create user record")
+		return
+	}
+
+	respondWithJSON(w, 201, User{
+		ID:        uuid.UUID(dbUser.ID),
+		CreatedAt: dbUser.CreatedAt,
+		UpdatedAt: dbUser.UpdatedAt,
+		Email:     dbUser.Email,
+	})
+}
+
 func main() {
-	var apiConf apiConfig
-	godotenv.Load()
+	err := godotenv.Load()
+	if err != nil {
+		fmt.Printf("Unable to load project environment")
+		return
+	}
+	apiConf.platform = os.Getenv("PLATFORM")
 	dbURL := os.Getenv("DB_URL")
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
@@ -116,13 +187,12 @@ func main() {
 	fileServer := http.FileServer(http.Dir("."))
 	serverMux.Handle("/app/", http.StripPrefix("/app/", apiConf.middlewareMetricsInc(fileServer)))
 	serverMux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		respondWithText(w, http.StatusOK, "OK")
 	})
 	serverMux.HandleFunc("GET /admin/metrics", apiConf.metricsHandler)
 	serverMux.HandleFunc("POST /admin/reset", apiConf.resetMetricsHandler)
 	serverMux.HandleFunc("POST /api/validate_chirp", chirpValidateHandler)
+	serverMux.HandleFunc("POST /api/users", createUserHandler)
 	server := http.Server{
 		Handler: serverMux,
 		Addr:    ":8080",
