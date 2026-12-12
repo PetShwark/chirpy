@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"uuid"
+
+	// "uuid"
+	"github.com/google/uuid"
 
 	"github.com/joho/godotenv"
 
@@ -31,6 +33,14 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+}
+
+type Chirp struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Body      string    `json:"body"`
+	UserId    uuid.UUID `json:"user_id"`
 }
 
 func respondWithText(w http.ResponseWriter, code int, msg string) {
@@ -169,6 +179,73 @@ func createUserHandler(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+func createChirpHandler(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	// Request body structure
+	type parameters struct {
+		Body   string `json:"body"`
+		UserId string `json:"user_id"`
+	}
+
+	// Decode request body and respond with error if incorrect
+	decoder := json.NewDecoder(req.Body)
+	params := parameters{}
+	err := decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, 500, "Bad response body format")
+		return
+	}
+
+	// Parse UserId UUID
+	chirpUserId, err := uuid.Parse(params.UserId)
+	if err != nil {
+		respondWithError(w, 400, "Chirp user_id is malformed")
+		return
+	}
+
+	// Check length of chirp
+	chirpBody := params.Body
+	if len(chirpBody) > 140 {
+		respondWithError(w, 400, "Chirp is too long")
+		return
+	}
+
+	// Clean the chirp
+	var resultChirpWords []string
+	chirpWords := strings.SplitSeq(chirpBody, " ")
+	for word := range chirpWords {
+		switch strings.ToLower(word) {
+		case "kerfuffle", "sharbert", "fornax":
+			resultChirpWords = append(resultChirpWords, "****")
+		default:
+			resultChirpWords = append(resultChirpWords, word)
+		}
+	}
+	cleanChirp := strings.Join(resultChirpWords, " ")
+
+	// Create the new user in the database
+	dbChirp, err := apiConf.dbQueries.CreateChirp(
+		ctx,
+		database.CreateChirpParams{
+			Body:   cleanChirp,
+			UserID: chirpUserId,
+		})
+	if err != nil {
+		respondWithError(w, 500, "Server Error, unable to create chirp record")
+		return
+	}
+
+	// Chirp OK
+	respondWithJSON(w, 201, Chirp{
+		ID:        uuid.UUID(dbChirp.ID),
+		CreatedAt: dbChirp.CreatedAt,
+		UpdatedAt: dbChirp.UpdatedAt,
+		Body:      dbChirp.Body,
+		UserId:    uuid.UUID(dbChirp.UserID),
+	})
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -191,8 +268,9 @@ func main() {
 	})
 	serverMux.HandleFunc("GET /admin/metrics", apiConf.metricsHandler)
 	serverMux.HandleFunc("POST /admin/reset", apiConf.resetMetricsHandler)
-	serverMux.HandleFunc("POST /api/validate_chirp", chirpValidateHandler)
+	// serverMux.HandleFunc("POST /api/validate_chirp", chirpValidateHandler)
 	serverMux.HandleFunc("POST /api/users", createUserHandler)
+	serverMux.HandleFunc("POST /api/chirps", createChirpHandler)
 	server := http.Server{
 		Handler: serverMux,
 		Addr:    ":8080",
