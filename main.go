@@ -246,6 +246,62 @@ func createChirpHandler(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+func listChirpsHandler(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	dbChirps, err := apiConf.dbQueries.ListChirps(ctx)
+	if err != nil {
+		respondWithText(w, 500, "Unable to retrieve chirps")
+		return
+	}
+
+	var resultChirps []Chirp
+	for _, chirp := range dbChirps {
+		resultChirps = append(resultChirps, Chirp{
+			ID:        chirp.ID,
+			CreatedAt: chirp.CreatedAt,
+			UpdatedAt: chirp.UpdatedAt,
+			Body:      chirp.Body,
+			UserId:    chirp.UserID,
+		})
+	}
+
+	respondWithJSON(w, 200, resultChirps)
+}
+
+func getChirpHandler(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	// Get the Chirp ID from the request
+	reqChirpID := req.PathValue("chirpID")
+	if len(reqChirpID) == 0 {
+		respondWithText(w, http.StatusBadRequest, "No Chirp ID provided")
+		return
+	}
+
+	chirpID, err := uuid.Parse(reqChirpID)
+	if err != nil {
+		respondWithText(w, http.StatusBadRequest, "Chirp ID parameter malformed")
+		return
+	}
+
+	var resultChirp Chirp
+	chirp, err := apiConf.dbQueries.GetChirp(ctx, chirpID)
+	if err != nil {
+		respondWithText(w, 404, "Unable to retrieve chirp")
+		return
+	}
+
+	resultChirp = Chirp{
+		ID:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserId:    chirp.UserID,
+	}
+	respondWithJSON(w, 200, resultChirp)
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -270,6 +326,8 @@ func main() {
 	serverMux.HandleFunc("POST /admin/reset", apiConf.resetMetricsHandler)
 	// serverMux.HandleFunc("POST /api/validate_chirp", chirpValidateHandler)
 	serverMux.HandleFunc("POST /api/users", createUserHandler)
+	serverMux.HandleFunc("GET /api/chirps", listChirpsHandler)
+	serverMux.HandleFunc("GET /api/chirps/{chirpID}", getChirpHandler)
 	serverMux.HandleFunc("POST /api/chirps", createChirpHandler)
 	server := http.Server{
 		Handler: serverMux,
