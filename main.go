@@ -16,6 +16,7 @@ import (
 
 	"github.com/joho/godotenv"
 
+	"github.com/PetShwark/chirpy/internal/auth"
 	"github.com/PetShwark/chirpy/internal/database"
 	_ "github.com/lib/pq"
 )
@@ -145,7 +146,8 @@ func createUserHandler(w http.ResponseWriter, req *http.Request) {
 
 	// Request body structure, email address
 	type parameters struct {
-		Email string `json:"email"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
 	}
 
 	// Decode request body and respond with error if incorrect
@@ -153,7 +155,7 @@ func createUserHandler(w http.ResponseWriter, req *http.Request) {
 	params := parameters{}
 	err := decoder.Decode(&params)
 	if err != nil {
-		respondWithError(w, 400, "Bad request, no email given")
+		respondWithError(w, 400, "Bad request, incorrect login info given")
 		return
 	}
 
@@ -164,8 +166,18 @@ func createUserHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	passwordHash, err := auth.HashPassword(params.Password)
+	if err != nil {
+		respondWithError(w, 500, "Server Error, unable to process login information")
+		return
+	}
+
 	// Create the new user in the database
-	dbUser, err := apiConf.dbQueries.CreateUser(ctx, params.Email)
+	createUserParams := database.CreateUserParams{
+		Email:          params.Email,
+		HashedPassword: passwordHash,
+	}
+	dbUser, err := apiConf.dbQueries.CreateUser(ctx, createUserParams)
 	if err != nil {
 		respondWithError(w, 500, "Server Error, unable to create user record")
 		return
@@ -302,6 +314,54 @@ func getChirpHandler(w http.ResponseWriter, req *http.Request) {
 	respondWithJSON(w, 200, resultChirp)
 }
 
+func loginHandler(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	// Request body structure, email address
+	type parameters struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+
+	// Decode request body and respond with error if incorrect
+	decoder := json.NewDecoder(req.Body)
+	params := parameters{}
+	err := decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, 400, "Bad request, incorrect login info given")
+		return
+	}
+
+	// validate email structure
+	var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+	if !emailRegex.MatchString(params.Email) {
+		respondWithError(w, 400, "Bad request, email address malformed")
+		return
+	}
+
+	userRec, err := apiConf.dbQueries.GetUserByEmail(ctx, params.Email)
+	if err != nil {
+		respondWithError(w, 400, "Bad request, user information invalid")
+		return
+	}
+	passwordValid, err := auth.CheckPasswordHash(params.Password, userRec.HashedPassword)
+	if err != nil {
+		respondWithText(w, 500, "Server error, login validation")
+		return
+	}
+	if passwordValid {
+		respondWithJSON(w, http.StatusOK, User{
+			ID:        userRec.ID,
+			CreatedAt: userRec.CreatedAt,
+			UpdatedAt: userRec.UpdatedAt,
+			Email:     userRec.Email,
+		})
+	} else {
+		respondWithText(w, 401, "Incorrect name or password")
+		return
+	}
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -329,6 +389,7 @@ func main() {
 	serverMux.HandleFunc("GET /api/chirps", listChirpsHandler)
 	serverMux.HandleFunc("GET /api/chirps/{chirpID}", getChirpHandler)
 	serverMux.HandleFunc("POST /api/chirps", createChirpHandler)
+	serverMux.HandleFunc("POST /api/login", loginHandler)
 	server := http.Server{
 		Handler: serverMux,
 		Addr:    ":8080",
