@@ -24,6 +24,7 @@ import (
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	platform       string
+	secret         string
 	dbQueries      *database.Queries
 }
 
@@ -34,6 +35,7 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+	Token     string    `json:"token"`
 }
 
 type Chirp struct {
@@ -102,44 +104,44 @@ func respondWithError(w http.ResponseWriter, code int, msg string) error {
 	return respondWithJSON(w, code, map[string]string{"error": msg})
 }
 
-func chirpValidateHandler(w http.ResponseWriter, req *http.Request) {
-	// Request body structure
-	type parameters struct {
-		Body string `json:"body"`
-	}
+// func chirpValidateHandler(w http.ResponseWriter, req *http.Request) {
+// 	// Request body structure
+// 	type parameters struct {
+// 		Body string `json:"body"`
+// 	}
 
-	// Decode request body and respond with error if incorrect
-	decoder := json.NewDecoder(req.Body)
-	params := parameters{}
-	err := decoder.Decode(&params)
-	if err != nil {
-		respondWithError(w, 500, "Bad response body format")
-		return
-	}
+// 	// Decode request body and respond with error if incorrect
+// 	decoder := json.NewDecoder(req.Body)
+// 	params := parameters{}
+// 	err := decoder.Decode(&params)
+// 	if err != nil {
+// 		respondWithError(w, 500, "Bad response body format")
+// 		return
+// 	}
 
-	// Check length of chirp
-	chirpBody := params.Body
-	if len(chirpBody) > 140 {
-		respondWithError(w, 400, "Chirp is too long")
-		return
-	}
+// 	// Check length of chirp
+// 	chirpBody := params.Body
+// 	if len(chirpBody) > 140 {
+// 		respondWithError(w, 400, "Chirp is too long")
+// 		return
+// 	}
 
-	// Clean the chirp
-	var resultChirpWords []string
-	chirpWords := strings.SplitSeq(chirpBody, " ")
-	for word := range chirpWords {
-		switch strings.ToLower(word) {
-		case "kerfuffle", "sharbert", "fornax":
-			resultChirpWords = append(resultChirpWords, "****")
-		default:
-			resultChirpWords = append(resultChirpWords, word)
-		}
-	}
-	cleanChirp := strings.Join(resultChirpWords, " ")
+// 	// Clean the chirp
+// 	var resultChirpWords []string
+// 	chirpWords := strings.SplitSeq(chirpBody, " ")
+// 	for word := range chirpWords {
+// 		switch strings.ToLower(word) {
+// 		case "kerfuffle", "sharbert", "fornax":
+// 			resultChirpWords = append(resultChirpWords, "****")
+// 		default:
+// 			resultChirpWords = append(resultChirpWords, word)
+// 		}
+// 	}
+// 	cleanChirp := strings.Join(resultChirpWords, " ")
 
-	// Chirp OK
-	respondWithJSON(w, 200, map[string]string{"cleaned_body": cleanChirp})
-}
+// 	// Chirp OK
+// 	respondWithJSON(w, 200, map[string]string{"cleaned_body": cleanChirp})
+// }
 
 func createUserHandler(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
@@ -196,8 +198,7 @@ func createChirpHandler(w http.ResponseWriter, req *http.Request) {
 
 	// Request body structure
 	type parameters struct {
-		Body   string `json:"body"`
-		UserId string `json:"user_id"`
+		Body string `json:"body"`
 	}
 
 	// Decode request body and respond with error if incorrect
@@ -205,14 +206,21 @@ func createChirpHandler(w http.ResponseWriter, req *http.Request) {
 	params := parameters{}
 	err := decoder.Decode(&params)
 	if err != nil {
-		respondWithError(w, 500, "Bad response body format")
+		respondWithError(w, 500, "Bad request body format")
 		return
 	}
 
-	// Parse UserId UUID
-	chirpUserId, err := uuid.Parse(params.UserId)
+	// Get Bearer token from request
+	bearerToken, err := auth.GetBearerToken(req.Header)
 	if err != nil {
-		respondWithError(w, 400, "Chirp user_id is malformed")
+		respondWithError(w, 400, "Missing Bearer token")
+		return
+	}
+
+	// Validate bearer token
+	tokenUUID, err := auth.ValidateJWT(bearerToken, apiConf.secret)
+	if err != nil {
+		respondWithError(w, 400, "Invalid Bearer token")
 		return
 	}
 
@@ -241,7 +249,7 @@ func createChirpHandler(w http.ResponseWriter, req *http.Request) {
 		ctx,
 		database.CreateChirpParams{
 			Body:   cleanChirp,
-			UserID: chirpUserId,
+			UserID: tokenUUID,
 		})
 	if err != nil {
 		respondWithError(w, 500, "Server Error, unable to create chirp record")
@@ -250,11 +258,11 @@ func createChirpHandler(w http.ResponseWriter, req *http.Request) {
 
 	// Chirp OK
 	respondWithJSON(w, 201, Chirp{
-		ID:        uuid.UUID(dbChirp.ID),
+		ID:        dbChirp.ID,
 		CreatedAt: dbChirp.CreatedAt,
 		UpdatedAt: dbChirp.UpdatedAt,
 		Body:      dbChirp.Body,
-		UserId:    uuid.UUID(dbChirp.UserID),
+		UserId:    dbChirp.UserID,
 	})
 }
 
@@ -319,13 +327,14 @@ func loginHandler(w http.ResponseWriter, req *http.Request) {
 
 	// Request body structure, email address
 	type parameters struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email            string `json:"email"`
+		Password         string `json:"password"`
+		ExpiresInSeconds int    `json:"expires_in_seconds,omitempty"`
 	}
 
 	// Decode request body and respond with error if incorrect
 	decoder := json.NewDecoder(req.Body)
-	params := parameters{}
+	params := parameters{ExpiresInSeconds: 3600} //Default JWT expiration is 1 hour (3600 sec)
 	err := decoder.Decode(&params)
 	if err != nil {
 		respondWithError(w, 400, "Bad request, incorrect login info given")
@@ -349,12 +358,19 @@ func loginHandler(w http.ResponseWriter, req *http.Request) {
 		respondWithText(w, 500, "Server error, login validation")
 		return
 	}
+	// Generate a JWT
+	jwt, err := auth.MakeJWT(userRec.ID, apiConf.secret, time.Second*time.Duration(params.ExpiresInSeconds))
+	if err != nil {
+		respondWithText(w, 500, "Server error, unable to generate a JWT")
+		return
+	}
 	if passwordValid {
 		respondWithJSON(w, http.StatusOK, User{
 			ID:        userRec.ID,
 			CreatedAt: userRec.CreatedAt,
 			UpdatedAt: userRec.UpdatedAt,
 			Email:     userRec.Email,
+			Token:     jwt,
 		})
 	} else {
 		respondWithText(w, 401, "Incorrect name or password")
@@ -368,14 +384,27 @@ func main() {
 		fmt.Printf("Unable to load project environment")
 		return
 	}
+	// PLATFORM = dev for development
 	apiConf.platform = os.Getenv("PLATFORM")
+	// Get SECRET; fail if missing
+	apiConf.secret = os.Getenv("SECRET")
+	if apiConf.secret == "" {
+		fmt.Printf("Missing SECRET from environment")
+		return
+	}
+	// Database stuff
 	dbURL := os.Getenv("DB_URL")
+	if dbURL == "" {
+		fmt.Printf("Missing DB_URL from environment")
+		return
+	}
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		fmt.Printf("Unable to open DB")
 		return
 	}
 	apiConf.dbQueries = database.New(db)
+	// Define endpoints and middleware stuff
 	serverMux := http.NewServeMux()
 	fileServer := http.FileServer(http.Dir("."))
 	serverMux.Handle("/app/", http.StripPrefix("/app/", apiConf.middlewareMetricsInc(fileServer)))
@@ -390,6 +419,7 @@ func main() {
 	serverMux.HandleFunc("GET /api/chirps/{chirpID}", getChirpHandler)
 	serverMux.HandleFunc("POST /api/chirps", createChirpHandler)
 	serverMux.HandleFunc("POST /api/login", loginHandler)
+	// Block and listen
 	server := http.Server{
 		Handler: serverMux,
 		Addr:    ":8080",

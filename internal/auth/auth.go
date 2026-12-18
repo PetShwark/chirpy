@@ -2,6 +2,9 @@ package auth
 
 import (
 	"errors"
+	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/alexedwards/argon2id"
@@ -68,4 +71,18 @@ func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
 		return uuid.Nil, err
 	}
 	return idUUID, nil
+}
+
+func GetBearerToken(headers http.Header) (string, error) {
+	authHeader := strings.Join(headers.Values("Authorization"), " ")
+	if authHeader == "" {
+		return "", errors.New("missing Authorization header")
+	}
+	bearerRegexp := `^Bearer\s+(\S+)$`
+	r := regexp.MustCompile(bearerRegexp)
+	bearerInfo := r.FindStringSubmatch(authHeader)
+	if bearerInfo == nil {
+		return "", errors.New("no Bearer in Authorization header")
+	}
+	return bearerInfo[1], nil
 }
